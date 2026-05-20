@@ -13,6 +13,7 @@
     "@nestjs/graphql": "13.4.1",
     "@nestjs/platform-express": "^10.0.0",
     "apollo-server-express": "^3.0.0",
+    "class-transformer": "^0.5.1",
     "graphql": "^16.0.0",
     "reflect-metadata": "^0.1.13",
     "rxjs": "^7.0.0"

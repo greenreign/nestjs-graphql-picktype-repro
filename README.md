@@ -1,13 +1,14 @@
-# Repro: `PickType` with `ObjectType` decorator on dual-decorated parent produces empty `InputType` in 13.4.0+
+# Repro: `PickType` on dual-decorated class loses fields for one type in 13.4.0+
 
 ## Bug
 
-When a class is decorated with both `@InputType()` and `@ObjectType()`, and you use `PickType(Parent, [...], ObjectType)` to pick nullable fields from it, the resulting child class registered as `@InputType()` has no fields in `@nestjs/graphql` 13.4.0+.
+When a class is decorated with both `@InputType()` and `@ObjectType()`, and a child class uses `PickType(Parent, [...])` and is also dual-decorated, the child's field registration is incomplete in `@nestjs/graphql` 13.4.0+.
 
-**Error:**
-```
-GraphQLError: Input Object type Child must define one or more fields.
-```
+`PickType` now only registers fields for **one** decorator type:
+- `PickType(Parent, [...], ObjectType)` → ObjectType gets fields, InputType is empty → **"Input Object type Child must define one or more fields."**
+- `PickType(Parent, [...])` (no arg) → InputType gets fields, ObjectType is empty → **"Type ChildObject must define one or more fields."**
+
+Either way, one of the two type registrations ends up fieldless and schema generation fails. Removing the `ObjectType` arg does **not** fix the issue — it just shifts the error to the other side.
 
 ## Versions
 
@@ -25,44 +26,64 @@ npm start
 ```
 
 Expected: App starts successfully.  
-Actual: Schema generation fails with `Input Object type Child must define one or more fields.`
+Actual: Schema generation fails.
+
+To observe both failure modes, edit `src/child.model.ts`:
+
+```ts
+// Fails with: Input Object type Child must define one or more fields.
+export class Child extends PickType(Parent, ['fieldA'] as const, ObjectType) {}
+
+// Fails with: Type ChildObject must define one or more fields.
+export class Child extends PickType(Parent, ['fieldA'] as const) {}
+```
 
 ## Minimal repro
 
-**Parent class** — decorated with both `@InputType()` and `@ObjectType()`, with a nullable field:
+**Parent class** — decorated with both `@InputType()` and `@ObjectType()`, with nullable fields of complex dual-decorated types:
 
 ```ts
 @InputType()
 @ObjectType('ParentObject')
 export class Parent {
-  @Field(() => String, { nullable: true })
-  nullableField?: string;
+  @Field({ nullable: true })
+  @Type(() => NestedA)
+  fieldA?: NestedA;
+  // ... other nullable fields of dual-decorated types
 }
 ```
 
-**Child class** — picks one nullable field using `PickType(..., ObjectType)`, also dual-decorated:
+**Child class** — picks one field, also dual-decorated:
 
 ```ts
 @InputType()
 @ObjectType('ChildObject')
-export class Child extends PickType(Parent, ['nullableField'] as const, ObjectType) {}
+export class Child extends PickType(Parent, ['fieldA'] as const, ObjectType) {}
 ```
 
-## Root cause hypothesis
+**Resolver** — uses `Child` as both input and output type (required to include both registrations in the schema and observe both failure modes):
 
-The 13.4.0 changelog references [PR #3959](https://github.com/nestjs/graphql/pull/3959) ("Stopped double-registering PickType inputs"). The fix prevents the `PickType`-generated class from being registered as an InputType automatically.
+```ts
+@Query(() => Child, { nullable: true })
+hello(@Args('filter', { type: () => Child, nullable: true }) _filter?: Child): Child | null {
+  return null;
+}
+```
 
-However, when `ObjectType` is passed as the third argument to `PickType`, the picked fields are only stored in the ObjectType metadata registry — not the InputType registry. Prior to the fix, the double-registration incidentally also populated the InputType registry, making the class work as an `@InputType()`. After the fix, no InputType fields are registered, resulting in an empty input type.
+## Root cause
+
+PR #3959 ("Stopped double-registering PickType inputs") intentionally stopped registering PickType fields under both InputType and ObjectType. However, this broke the legitimate use case where a `PickType` child is itself dual-decorated (`@InputType()` + `@ObjectType()`) and needs fields registered in **both** registries.
 
 ## Workaround
 
-Inline the field directly instead of using `PickType`:
+Inline the fields directly instead of using `PickType`:
 
 ```ts
 @InputType()
 @ObjectType('ChildObject')
 export class Child {
-  @Field(() => String, { nullable: true })
-  nullableField?: string;
+  @Field({ nullable: true })
+  @Type(() => NestedA)
+  fieldA?: NestedA;
 }
 ```
